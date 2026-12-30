@@ -1,6 +1,15 @@
-# Relay database. No ports are published: only the tunnel reaches it.
-name: t3clone-db
+# Relay database, deployed by Dokploy from this file. No ports are published: only the tunnel
+# reaches it. The tunnel starts once Dokploy's environment has COMPOSE_PROFILES=tunnel.
 services:
+  # Makes a password on the first start and keeps it. It exists only on this server and in GitHub.
+  password:
+    image: postgres:17.12
+    entrypoint: bash -c
+    command:
+      - test -s /password/value || (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > /password/value)
+    volumes:
+      - password:/password
+
   postgres:
     image: postgres:17.12
     restart: unless-stopped
@@ -9,35 +18,31 @@ services:
     environment:
       POSTGRES_USER: relay
       POSTGRES_DB: relay
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD_FILE: /password/value
     volumes:
       - data:/var/lib/postgresql/data
+      - password:/password:ro
     mem_limit: 512m
     healthcheck:
       test: pg_isready -U relay
       interval: 10s
-
-  tunnel:
-    image: cloudflare/cloudflared:2026.12.2
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
     depends_on:
-      postgres:
-        condition: service_healthy
+      password:
+        condition: service_completed_successfully
 
-  # A dump every day in ./backups, one file per weekday, so there are always the last seven.
+  # A dump every day, one file per weekday, so there are always the last seven.
   backup:
     image: postgres:17.12
     restart: unless-stopped
-    environment:
-      PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - ./backups:/backups
+      - backups:/backups
+      - password:/password:ro
+      # Only so scripts/database.mjs can put the tunnel's token there.
+      - tunnel:/tunnel
     entrypoint: bash -c
     command:
       - |
+        export PGPASSWORD="$$(cat /password/value)"
         while true; do
           file=/backups/relay-$$(date -u +%a).dump
           pg_dump -h postgres -U relay -Fc relay > $$file.part && mv $$file.part $$file
@@ -47,5 +52,19 @@ services:
       postgres:
         condition: service_healthy
 
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token-file /tunnel/token
+    volumes:
+      - tunnel:/tunnel:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   data:
+  password:
+  backups:
+  tunnel:

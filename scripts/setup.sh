@@ -31,7 +31,7 @@ variable CLOUDFLARE_ACCOUNT_ID "Cloudflare account ID"
 read -rsp "Cloudflare API token: " CLOUDFLARE_API_TOKEN; echo
 if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
   printf '%s' "$CLOUDFLARE_API_TOKEN" | gh secret set CLOUDFLARE_API_TOKEN -R "$repo"
-  read -rp "Server for the database, as you would type it after ssh. Return skips: " host
+  read -rp "Server running the database, as you would type it after ssh. Return skips: " host
   if [ -n "$host" ]; then
     CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" node scripts/database.mjs "$host" \
       "$(gh variable get T3CLONE_ZONE -R "$repo")" "$(gh variable get CLOUDFLARE_ACCOUNT_ID -R "$repo")"

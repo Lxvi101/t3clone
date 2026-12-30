@@ -90,18 +90,19 @@ jobs:
         run: vp test run --config ../../vite.config.ts --dir . -t '^(?!.*enforces managed tunnel limits)'
       - name: Migrate a real database
         env:
-          POSTGRES_PASSWORD: test
-          TUNNEL_TOKEN: unused
-          DATABASE_URL: postgres://relay:test@127.0.0.1:5432/relay
+          COMPOSE_PROJECT_NAME: t3clone-test
         run: |
           echo '{"services": {"postgres": {"ports": ["127.0.0.1:5432:5432"]}}}' > "$RUNNER_TEMP/ports.json"
           compose=(docker compose -f database/compose.yml -f "$RUNNER_TEMP/ports.json")
-          "${compose[@]}" up -d --wait --quiet-pull postgres
+          "${compose[@]}" up -d --quiet-pull postgres
+          "${compose[@]}" up -d --wait postgres
+          DATABASE_URL="postgres://relay:$("${compose[@]}" exec -T postgres cat /password/value)@127.0.0.1:5432/relay"
+          export DATABASE_URL
           node src/infra/relay/scripts/migrate.mjs
           node src/infra/relay/scripts/migrate.mjs | grep '^0 applied'
           "${compose[@]}" up -d backup
-          for _ in $(seq 20); do ls database/backups/*.dump 2> /dev/null && break; sleep 1; done
-          "${compose[@]}" exec -T postgres pg_restore --list < "$(ls database/backups/*.dump)" | grep -c 'TABLE DATA'
+          for _ in $(seq 20); do "${compose[@]}" exec -T backup bash -c 'ls /backups/*.dump' 2> /dev/null && break; sleep 1; done
+          "${compose[@]}" exec -T backup bash -c 'pg_restore --list /backups/*.dump' | grep -c 'TABLE DATA'
 
   web:
     name: Build web app

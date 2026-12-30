@@ -7,7 +7,7 @@ This repository holds only the differences. For each stable T3 Code release, Git
 | Part | Where it runs | How it updates |
 |---|---|---|
 | Relay | `relay.<domain>` on Cloudflare | Deployed by the workflow |
-| Relay database | Postgres on your own server, `~/t3clone-db` | Migrated by the workflow |
+| Relay database | Postgres on your own server, run by Dokploy | Migrated by the workflow |
 | Web app and machine sign-in | `app.<domain>` on Cloudflare | Deployed by the workflow |
 | iPhone and iPad app | TestFlight, internal testers only | TestFlight, with Automatic Updates on |
 | Mac app | This repository's releases | Its own updater |
@@ -26,7 +26,7 @@ The relay's stored secrets are not encrypted with an AWS key, as upstream's are.
 Have a domain whose DNS is on Cloudflare, then create these. `scripts/setup.sh` asks for each value.
 
 1. **Cloudflare**: R2 and Zero Trust turned on, and an account API token that can edit Workers Scripts, Workers Routes, Queues, Hyperdrive, R2, Cloudflare Tunnel, Access Apps and Policies, Access Service Tokens, DNS, Zone, Secrets Store and Account API Tokens. Start on the free Workers plan. It allows 10 ms of processing per request, and the relay needs more than that after a quiet spell. If sign-ins or connections fail with error 1102, switch to Workers Paid.
-2. **A server** with Docker that you can reach over SSH. The setup starts Postgres there and connects it through a private Cloudflare Tunnel. It opens no ports.
+2. **Dokploy**: a Compose service whose name starts with `t3clone`, using this repository and `database/compose.yml`. Deploy it. `setup.sh` then connects it to a private Cloudflare Tunnel, so it opens no ports. When that is done, set `COMPOSE_PROFILES=tunnel` in its environment and deploy again.
 3. **Clerk**: a production application on the domain.
    - Restrict sign-ups to your own addresses. Anyone who can sign up can use the relay.
    - JWT template `t3-relay` with the claims `{ "aud": "t3-code-relay" }`.
@@ -50,7 +50,7 @@ To add a Linux machine that already has `t3`:
 
 It holds who owns which machine, device registrations and push state. Threads never go there. If the server is down, devices connected through T3 Connect drop off within about an hour and cannot come back until it is up. Machines paired directly over Tailscale or the local network keep working, so keep one such route.
 
-The server keeps one backup per weekday in `~/t3clone-db/backups`. Copy them elsewhere if losing the server matters: without them, every machine has to be linked again.
+The server keeps one backup per weekday in the `backups` volume. Copy them elsewhere if losing the server matters: without them, every machine has to be linked again.
 
 ## When an update fails
 

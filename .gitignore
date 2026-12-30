@@ -4,4 +4,3 @@
 *.p8
 *.p12
 .env*
-database/backups/

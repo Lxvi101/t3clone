@@ -1,10 +1,8 @@
-// Sets up the relay's Postgres on your own server, reachable only through a private Cloudflare
-// Tunnel. Safe to run again: it reuses what exists and keeps the data.
+// Connects the relay's Postgres, which Dokploy runs from database/compose.yml, to a private
+// Cloudflare Tunnel that only the relay may use. Safe to run again: it reuses what exists.
 // Usage: node scripts/database.mjs <ssh host> <domain> <Cloudflare account ID>
 // The Cloudflare API token is read from CLOUDFLARE_API_TOKEN.
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 
 const [host, zone, account] = process.argv.slice(2);
 const apiToken = process.env.CLOUDFLARE_API_TOKEN;
@@ -35,7 +33,6 @@ function run(command, args, input) {
 const ssh = (script, input) => run("ssh", ["-o", "BatchMode=yes", host, script], input);
 const secret = (name, value) => run("gh", ["secret", "set", name], value);
 
-ssh("docker compose version");
 const [zoneInfo] = await cloudflare("GET", `/zones?name=${zone}`);
 if (!zoneInfo) throw new Error(`${zone} is not in this Cloudflare account.`);
 
@@ -82,14 +79,13 @@ if (dns && dns.content !== record.content) {
 if (!dns) await cloudflare("POST", `/zones/${zoneInfo.id}/dns_records`, record);
 const tunnelToken = await cloudflare("GET", `/accounts/${account}/cfd_tunnel/${tunnel.id}/token`);
 
-// Postgres keeps the password it was created with, so an existing one is reused.
-const known = ssh("mkdir -p t3clone-db/backups && chmod 700 t3clone-db && (sed -n 's/^POSTGRES_PASSWORD=//p' t3clone-db/.env 2>/dev/null || true)");
-const password = known || randomBytes(24).toString("hex");
-ssh("cat > t3clone-db/compose.yml", readFileSync(new URL("../database/compose.yml", import.meta.url), "utf8"));
-ssh("umask 077 && cat > t3clone-db/.env", `POSTGRES_PASSWORD=${password}\nTUNNEL_TOKEN=${tunnelToken}\n`);
-ssh("cd t3clone-db && docker compose up -d --wait --quiet-pull");
-
-secret("RELAY_DB_PASSWORD", password);
+const container = (service) => {
+  const id = ssh(`docker ps -q -f label=com.docker.compose.service=${service} -f name=t3clone`);
+  if (!/^[0-9a-f]+$/.test(id)) throw new Error(`Expected one running ${service} container on ${host}. Deploy database/compose.yml in Dokploy first.`);
+  return id;
+};
+ssh(`docker exec -i ${container("backup")} bash -c 'cat > /tunnel/token && chmod 644 /tunnel/token'`, tunnelToken);
+secret("RELAY_DB_PASSWORD", ssh(`docker exec ${container("postgres")} cat /password/value`));
 secret("RELAY_DB_ACCESS_ID", accessToken.client_id);
 if (accessToken.client_secret) secret("RELAY_DB_ACCESS_SECRET", accessToken.client_secret);
-console.log(`Postgres runs on ${host} in ~/t3clone-db, with daily backups next to it.`);
+console.log("Done. In Dokploy, set COMPOSE_PROFILES=tunnel on the database and deploy it once more.");
