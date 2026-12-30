@@ -203,6 +203,20 @@ jobs:
             codesign --verify --deep --strict "$app"
             xcrun stapler validate "$app"
           fi
+      # Upstream's own check: the app opens on an old database and loads a thread.
+      - name: Launch the packaged app
+        working-directory: src
+        run: |
+          app="$RUNNER_TEMP/app/t3clone.app"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/launch" --executable "$app/Contents/MacOS/$executable"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mac-launch
+          path: ${{ runner.temp }}/launch
+          if-no-files-found: ignore
+          retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac
