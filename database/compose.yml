@@ -1,5 +1,5 @@
 # Relay database, deployed by Dokploy from this file. No ports are published: only the tunnel
-# reaches it. The tunnel starts once Dokploy's environment has COMPOSE_PROFILES=tunnel.
+# reaches it. Dokploy's environment needs COMPOSE_PROFILES=tunnel to start that.
 services:
   # Makes a password on the first start and keeps it. It exists only on this server and in GitHub.
   password:

@@ -11,7 +11,6 @@ const client = new pg.Client({
 });
 await client.connect();
 try {
-  await client.query("select pg_advisory_lock(hashtext('relay_migrations'))");
   await client.query(
     "create table if not exists relay_migrations (name text primary key, applied_at timestamptz not null default now())",
   );
@@ -23,6 +22,8 @@ try {
   for (const name of pending) {
     await client.query("begin");
     try {
+      // Fails rather than running twice if another release is migrating right now.
+      await client.query("lock table relay_migrations in exclusive mode nowait");
       await client.query(readFileSync(new URL(`${name}/migration.sql`, directory), "utf8"));
       await client.query("insert into relay_migrations (name) values ($1)", [name]);
       await client.query("commit");

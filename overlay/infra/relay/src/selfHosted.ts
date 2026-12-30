@@ -24,17 +24,15 @@ export const PlanetscaleDatabase = Effect.succeed({
   branch: undefined as { readonly name: Output.Output<string, never> } | undefined,
 });
 
-/** Postgres on your own server, reached through a Cloudflare Tunnel that only this may use. */
+/** Postgres on your own server, reached through Workers VPC: a tunnel without a public address. */
 export const RelayHyperdrive = Effect.gen(function* () {
   return yield* Cloudflare.Hyperdrive.Connection("RelayHyperdrive", {
     origin: {
       scheme: "postgres",
-      host: yield* Config.NonEmptyString("RELAY_DB_HOST"),
+      serviceId: yield* Config.NonEmptyString("RELAY_DB_SERVICE_ID"),
       database: "relay",
       user: "relay",
       password: yield* Config.Redacted("RELAY_DB_PASSWORD"),
-      accessClientId: yield* Config.Redacted("RELAY_DB_ACCESS_ID"),
-      accessClientSecret: yield* Config.Redacted("RELAY_DB_ACCESS_SECRET"),
     },
     caching: { disabled: true },
     // Cloudflare's free plan allows 20.

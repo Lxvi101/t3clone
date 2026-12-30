@@ -34,7 +34,7 @@ if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
   read -rp "Server running the database, as you would type it after ssh. Return skips: " host
   if [ -n "$host" ]; then
     CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" node scripts/database.mjs "$host" \
-      "$(gh variable get T3CLONE_ZONE -R "$repo")" "$(gh variable get CLOUDFLARE_ACCOUNT_ID -R "$repo")"
+      "$(gh variable get CLOUDFLARE_ACCOUNT_ID -R "$repo")"
   fi
 fi
 variable CLERK_PUBLISHABLE_KEY "Clerk publishable key"
@@ -52,7 +52,7 @@ secret CSC_KEY_PASSWORD "Password of that .p12"
 stored="$(gh variable list -R "$repo" --json name --jq '.[].name'; gh secret list -R "$repo" --json name --jq '.[].name')"
 missing=""
 for name in T3CLONE_ZONE CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN RELAY_DB_PASSWORD \
-  RELAY_DB_ACCESS_ID RELAY_DB_ACCESS_SECRET CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY \
+  RELAY_DB_SERVICE_ID RELAY_DB_HYPERDRIVE_ID CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY \
   CLERK_CLI_OAUTH_CLIENT_ID APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY_ID APPLE_API_KEY \
   APNS_KEY_ID APNS_PRIVATE_KEY CSC_LINK CSC_KEY_PASSWORD; do
   grep -qx "$name" <<<"$stored" || missing+=" $name"

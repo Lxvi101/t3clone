@@ -25,8 +25,8 @@ The relay's stored secrets are not encrypted with an AWS key, as upstream's are.
 
 Have a domain whose DNS is on Cloudflare, then create these. `scripts/setup.sh` asks for each value.
 
-1. **Cloudflare**: R2 and Zero Trust turned on, and an account API token that can edit Workers Scripts, Workers Routes, Queues, Hyperdrive, R2, Cloudflare Tunnel, Access Apps and Policies, Access Service Tokens, DNS, Zone, Secrets Store and Account API Tokens. Start on the free Workers plan. It allows 10 ms of processing per request, and the relay needs more than that after a quiet spell. If sign-ins or connections fail with error 1102, switch to Workers Paid.
-2. **Dokploy**: a Compose service whose name starts with `t3clone`, using this repository and `database/compose.yml`. Deploy it. `setup.sh` then connects it to a private Cloudflare Tunnel, so it opens no ports. When that is done, set `COMPOSE_PROFILES=tunnel` in its environment and deploy again.
+1. **Cloudflare**: R2 turned on, and an API token limited to your account and domain. On the account, it needs Workers Scripts, Workers R2 Storage, Queues, Hyperdrive, Cloudflare Tunnel, Secrets Store and API Tokens (Edit), and Connectivity Directory (Admin). On the domain, it needs DNS and Workers Routes (Edit), and Zone (Read). Start on the free Workers plan. It allows 10 ms of processing per request, and the relay needs more than that after a quiet spell. If sign-ins or connections fail with error 1102, switch to Workers Paid.
+2. **Dokploy**: a Compose service whose name starts with `t3clone`, using this repository and `database/compose.yml`, with `COMPOSE_PROFILES=tunnel` in its environment. Deploy it. Its tunnel restarts until `setup.sh` gives it a key.
 3. **Clerk**: a production application on the domain.
    - Restrict sign-ups to your own addresses. Anyone who can sign up can use the relay.
    - JWT template `t3-relay` with the claims `{ "aud": "t3-code-relay" }`.
@@ -47,6 +47,8 @@ To add a Linux machine that already has `t3`:
 ```
 
 ## The database
+
+It opens no ports and has no public address. A Cloudflare Tunnel connects it to [Workers VPC](https://developers.cloudflare.com/workers-vpc/), which only this Cloudflare account can use. Workers VPC is in beta and free for now.
 
 It holds who owns which machine, device registrations and push state. Threads never go there. If the server is down, devices connected through T3 Connect drop off within about an hour and cannot come back until it is up. Machines paired directly over Tailscale or the local network keep working, so keep one such route.
 

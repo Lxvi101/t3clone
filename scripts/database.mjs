@@ -1,19 +1,18 @@
-// Connects the relay's Postgres, which Dokploy runs from database/compose.yml, to a private
-// Cloudflare Tunnel that only the relay may use. Safe to run again: it reuses what exists.
-// Usage: node scripts/database.mjs <ssh host> <domain> <Cloudflare account ID>
+// Connects the relay's Postgres, which Dokploy runs from database/compose.yml, to Cloudflare
+// through a tunnel without a public address: only Hyperdrive in this account can reach it.
+// Safe to run again: it reuses what exists.
+// Usage: node scripts/database.mjs <ssh host> <Cloudflare account ID>
 // The Cloudflare API token is read from CLOUDFLARE_API_TOKEN.
 import { spawnSync } from "node:child_process";
 
-const [host, zone, account] = process.argv.slice(2);
+const [host, account] = process.argv.slice(2);
 const apiToken = process.env.CLOUDFLARE_API_TOKEN;
-if (!host || !zone || !account || !apiToken) {
-  throw new Error("Usage: CLOUDFLARE_API_TOKEN=... node scripts/database.mjs <ssh host> <domain> <account ID>");
+if (!host || !account || !apiToken) {
+  throw new Error("Usage: CLOUDFLARE_API_TOKEN=... node scripts/database.mjs <ssh host> <account ID>");
 }
-const hostname = `db.${zone}`;
-const label = "t3clone-db";
 
 async function cloudflare(method, path, body) {
-  const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}${path}`, {
     method,
     headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" },
     body: body && JSON.stringify(body),
@@ -31,61 +30,52 @@ function run(command, args, input) {
   return done.stdout.trim();
 }
 const ssh = (script, input) => run("ssh", ["-o", "BatchMode=yes", host, script], input);
-const secret = (name, value) => run("gh", ["secret", "set", name], value);
-
-const [zoneInfo] = await cloudflare("GET", `/zones?name=${zone}`);
-if (!zoneInfo) throw new Error(`${zone} is not in this Cloudflare account.`);
-
-// The lock goes on before the door exists: only this service token may use the hostname.
-const tokens = await cloudflare("GET", `/accounts/${account}/access/service_tokens?per_page=100`);
-let accessToken = tokens.find((token) => token.name === label);
-// Cloudflare shows the secret only once. Rotating it cuts off a running relay, so only do that
-// when GitHub does not have it.
-const stored = run("gh", ["secret", "list", "--json", "name", "--jq", ".[].name"]).split("\n");
-if (!accessToken) {
-  accessToken = await cloudflare("POST", `/accounts/${account}/access/service_tokens`, { name: label, duration: "forever" });
-} else if (!stored.includes("RELAY_DB_ACCESS_SECRET")) {
-  accessToken = await cloudflare("POST", `/accounts/${account}/access/service_tokens/${accessToken.id}/rotate`);
-}
-const apps = await cloudflare("GET", `/accounts/${account}/access/apps?per_page=100`);
-if (!apps.some((app) => app.domain === hostname)) {
-  await cloudflare("POST", `/accounts/${account}/access/apps`, {
-    type: "self_hosted",
-    name: label,
-    domain: hostname,
-    session_duration: "0s",
-    policies: [
-      {
-        name: "Relay only",
-        decision: "non_identity",
-        precedence: 1,
-        include: [{ service_token: { token_id: accessToken.id } }],
-      },
-    ],
-  });
-}
-
-const [existing] = await cloudflare("GET", `/accounts/${account}/cfd_tunnel?name=${label}&is_deleted=false`);
-const tunnel =
-  existing ?? (await cloudflare("POST", `/accounts/${account}/cfd_tunnel`, { name: label, config_src: "cloudflare" }));
-await cloudflare("PUT", `/accounts/${account}/cfd_tunnel/${tunnel.id}/configurations`, {
-  config: { ingress: [{ hostname, service: "tcp://postgres:5432" }, { service: "http_status:404" }] },
-});
-const record = { type: "CNAME", name: hostname, content: `${tunnel.id}.cfargotunnel.com`, proxied: true };
-const [dns] = await cloudflare("GET", `/zones/${zoneInfo.id}/dns_records?name=${hostname}`);
-if (dns && dns.content !== record.content) {
-  throw new Error(`${hostname} already points to ${dns.content}. Remove that record first if it is unused.`);
-}
-if (!dns) await cloudflare("POST", `/zones/${zoneInfo.id}/dns_records`, record);
-const tunnelToken = await cloudflare("GET", `/accounts/${account}/cfd_tunnel/${tunnel.id}/token`);
-
 const container = (service) => {
   const id = ssh(`docker ps -q -f label=com.docker.compose.service=${service} -f name=t3clone`);
   if (!/^[0-9a-f]+$/.test(id)) throw new Error(`Expected one running ${service} container on ${host}. Deploy database/compose.yml in Dokploy first.`);
   return id;
 };
+const password = ssh(`docker exec ${container("postgres")} cat /password/value`);
+
+const [existing] = await cloudflare("GET", "/cfd_tunnel?name=t3clone-db&is_deleted=false");
+const tunnel =
+  existing ?? (await cloudflare("POST", "/cfd_tunnel", { name: "t3clone-db", config_src: "cloudflare" }));
+const tunnelToken = await cloudflare("GET", `/cfd_tunnel/${tunnel.id}/token`);
 ssh(`docker exec -i ${container("backup")} bash -c 'cat > /tunnel/token && chmod 644 /tunnel/token'`, tunnelToken);
-secret("RELAY_DB_PASSWORD", ssh(`docker exec ${container("postgres")} cat /password/value`));
-secret("RELAY_DB_ACCESS_ID", accessToken.client_id);
-if (accessToken.client_secret) secret("RELAY_DB_ACCESS_SECRET", accessToken.client_secret);
-console.log("Done. In Dokploy, set COMPOSE_PROFILES=tunnel on the database and deploy it once more.");
+
+const services = await cloudflare("GET", "/connectivity/directory/services?per_page=100");
+const service =
+  services.find((entry) => entry.name === "t3clone-db") ??
+  (await cloudflare("POST", "/connectivity/directory/services", {
+    name: "t3clone-db",
+    type: "tcp",
+    tcp_port: 5432,
+    app_protocol: "postgresql",
+    host: { hostname: "postgres", resolver_network: { tunnel_id: tunnel.id } },
+    // Postgres has a stock certificate. The tunnel around the connection protects it.
+    tls_settings: { cert_verification_mode: "disabled" },
+  }));
+
+run("gh", ["secret", "set", "RELAY_DB_PASSWORD"], password);
+run("gh", ["variable", "set", "RELAY_DB_SERVICE_ID", "--body", service.service_id]);
+
+// Cloudflare logs in to the database when this is saved, so it needs a running tunnel. Releases
+// use it to migrate. The relay has its own, which its deployment creates.
+for (let tries = 0; ; tries += 1) {
+  const { status } = await cloudflare("GET", `/cfd_tunnel/${tunnel.id}`);
+  if (status === "healthy") break;
+  if (tries === 30) {
+    throw new Error(`The tunnel is ${status}. Is COMPOSE_PROFILES=tunnel set on the database in Dokploy, and deployed?`);
+  }
+  await new Promise((done) => setTimeout(done, 3000));
+}
+const configs = await cloudflare("GET", "/hyperdrive/configs");
+const saved = configs.find((entry) => entry.name === "t3clone-migrate");
+const hyperdrive = await cloudflare(saved ? "PUT" : "POST", `/hyperdrive/configs${saved ? `/${saved.id}` : ""}`, {
+  name: "t3clone-migrate",
+  origin: { scheme: "postgres", service_id: service.service_id, database: "relay", user: "relay", password },
+  caching: { disabled: true },
+  origin_connection_limit: 5,
+});
+run("gh", ["variable", "set", "RELAY_DB_HYPERDRIVE_ID", "--body", hyperdrive.id]);
+console.log("Done. Cloudflare can reach the database.");
