@@ -1,0 +1,404 @@
+name: Release
+
+# Follows T3 Code's stable releases. Everything is built and tested first. Only if all of
+# it passes does the relay, web app, iPhone app and Mac app go out, in that order.
+# Until the repository variable T3CLONE_LIVE is "true", runs only build and test.
+on:
+  schedule:
+    - cron: "23 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: T3 Code release, such as v0.1.18. Empty means the newest stable one.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  T3CLONE_ZONE: ${{ vars.T3CLONE_ZONE }}
+  T3CLONE_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+  T3CODE_CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY || 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k' }}
+  T3CODE_CLERK_JWT_TEMPLATE: t3-relay
+  T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.CLERK_CLI_OAUTH_CLIENT_ID || 'placeholder' }}
+  T3CODE_RELAY_URL: https://relay.${{ vars.T3CLONE_ZONE || 'example.com' }}
+
+jobs:
+  check:
+    name: Look for a new release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      build: ${{ steps.pick.outputs.build }}
+      tag: ${{ steps.pick.outputs.tag }}
+      version: ${{ steps.pick.outputs.version }}
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          LIVE: ${{ vars.T3CLONE_LIVE }}
+        run: |
+          tag="${TAG:-$(gh api repos/pingdotgg/t3code/releases/latest --jq .tag_name)}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$tag is not a stable release"; exit 1; }
+          refs="$(git ls-remote https://github.com/pingdotgg/t3code.git "refs/tags/$tag" "refs/tags/$tag^{}")"
+          sha="$(tail -n 1 <<<"$refs" | cut -f1)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No commit for $tag"; exit 1; }
+
+          build=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            read -r last_tag last_date < LAST_RELEASE || true
+            age=$(( ($(date +%s) - $(date -d "${last_date:-1970-01-01}" +%s)) / 86400 ))
+            open="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"Update to $tag failed\" in:title" --json number --jq length)"
+            # TestFlight builds expire after 90 days, so an old one is rebuilt.
+            if [ "$LIVE" != true ]; then build=false; echo "Not live yet."
+            elif [ "$open" != 0 ]; then build=false; echo "$tag failed before. Close its issue to retry."
+            elif [ "$tag" = "$last_tag" ] && [ "$age" -lt 60 ]; then build=false; echo "$tag is already out."
+            fi
+          fi
+          { echo "build=$build"; echo "tag=$tag"; echo "version=${tag#v}"; echo "sha=$sha"; } | tee -a "$GITHUB_OUTPUT"
+
+  relay:
+    name: Test relay
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/source
+        with:
+          sha: ${{ needs.check.outputs.sha }}
+          version: ${{ needs.check.outputs.version }}
+          install: --filter=t3code-relay... --filter=@t3tools/scripts...
+      - name: Typecheck
+        working-directory: src/infra/relay
+        run: ../../node_modules/.pnpm/node_modules/.bin/tsc --noEmit -p tsconfig.json
+      - name: Test
+        working-directory: src/infra/relay
+        run: vp test run
+
+  web:
+    name: Build web app
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      APP_VERSION: ${{ needs.check.outputs.version }}
+      VITE_HOSTED_APP_URL: https://app.${{ vars.T3CLONE_ZONE || 'example.com' }}
+      VITE_HOSTED_APP_CHANNEL: latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/source
+        with:
+          sha: ${{ needs.check.outputs.sha }}
+          version: ${{ needs.check.outputs.version }}
+          install: --filter=@t3tools/web... --filter=@t3tools/scripts...
+      - name: Build
+        working-directory: src
+        run: |
+          vp run --filter @t3tools/web build
+          node scripts/apply-web-brand-assets.ts --channel latest apps/web/dist
+          cd apps/web/dist
+          find . -name '*.map' -type f -delete
+          cp .well-known/apple-app-site-association.json .well-known/apple-app-site-association
+          printf '/.well-known/apple-app-site-association\n  Content-Type: application/json\n' > _headers
+          grep -rqF "$T3CODE_RELAY_URL" assets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: src/apps/web/dist
+          include-hidden-files: true
+          retention-days: 3
+
+  bundle:
+    name: Bundle desktop app
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      T3CODE_TELEMETRY_CHANNEL: dev
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/source
+        with:
+          sha: ${{ needs.check.outputs.sha }}
+          version: ${{ needs.check.outputs.version }}
+          install: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+      - name: Build
+        working-directory: src
+        run: vp run build:desktop:bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          path: |
+            src/apps/server/dist
+            src/apps/desktop/dist-electron
+          include-hidden-files: true
+          retention-days: 3
+
+  mac:
+    name: Package Mac app
+    needs: [check, bundle]
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/source
+        with:
+          sha: ${{ needs.check.outputs.sha }}
+          version: ${{ needs.check.outputs.version }}
+          install: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: src/apps
+      - name: Package
+        working-directory: src
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          LIVE: ${{ vars.T3CLONE_LIVE }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          ASC_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          args=(--platform mac --target dmg --arch arm64 --build-version "$VERSION" --skip-build --verbose)
+          if [ "$LIVE" = true ]; then
+            export APPLE_API_KEY="$RUNNER_TEMP/asc.p8"
+            (umask 077 && printf '%s\n' "$ASC_KEY" > "$APPLE_API_KEY")
+            args+=(--signed)
+          else
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER
+          fi
+          node scripts/build-desktop-artifact.ts "${args[@]}"
+          ls -la release
+      - name: Check the packaged app
+        working-directory: src
+        env:
+          LIVE: ${{ vars.T3CLONE_LIVE }}
+        run: |
+          mkdir "$RUNNER_TEMP/app"
+          ditto -xk release/*.zip "$RUNNER_TEMP/app"
+          app="$RUNNER_TEMP/app/t3clone.app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
+          cat "$app/Contents/Resources/app-update.yml"
+          grep -q "repo: ${GITHUB_REPOSITORY#*/}" "$app/Contents/Resources/app-update.yml"
+          if [ "$LIVE" = true ]; then
+            codesign --verify --deep --strict "$app"
+            xcrun stapler validate "$app"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: |
+            src/release/*.dmg
+            src/release/*.zip
+            src/release/*.blockmap
+            src/release/latest-mac.yml
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  ios:
+    name: Build iPhone and iPad app
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      APP_VARIANT: production
+      NODE_OPTIONS: --max-old-space-size=6144
+      T3CLONE_BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/source
+        with:
+          sha: ${{ needs.check.outputs.sha }}
+          version: ${{ needs.check.outputs.version }}
+          install: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+      - name: Generate the Xcode project
+        working-directory: src/apps/mobile
+        run: vp exec expo prebuild --clean --platform ios
+      # Signed ad hoc so entitlements survive. The export step signs it for real with a
+      # certificate Apple keeps, so none has to be stored here.
+      - name: Archive
+        working-directory: src/apps/mobile/ios
+        run: |
+          team="${T3CLONE_APPLE_TEAM_ID:-0000000000}"
+          set -o pipefail
+          xcodebuild archive -workspace t3clone.xcworkspace -scheme t3clone \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/t3clone.xcarchive" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- PROVISIONING_PROFILE_SPECIFIER= \
+            PROVISIONING_PROFILE_REQUIRED=NO PROVISIONING_PROFILE_SUPPORTED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="$team" AppIdentifierPrefix="$team." \
+            CURRENT_PROJECT_VERSION="$T3CLONE_BUILD_NUMBER" \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E "error:|\*\* ARCHIVE" "$RUNNER_TEMP/xcodebuild.log" | head -40; tail -40 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+      - name: Check the archive
+        run: |
+          app="$RUNNER_TEMP/t3clone.xcarchive/Products/Applications/t3clone.app"
+          for plist in "$app/Info.plist" "$app"/PlugIns/*/Info.plist; do
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "$plist" | paste -sd' ' -
+          done
+          codesign -d --entitlements - "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :EXUpdatesEnabled' "$app/Expo.plist")" = false
+          grep -qF "$T3CODE_RELAY_URL" "$app/EXConstants.bundle/app.config"
+          tar -C "$RUNNER_TEMP" -czf t3clone.xcarchive.tgz t3clone.xcarchive
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios
+          path: t3clone.xcarchive.tgz
+          compression-level: 0
+          retention-days: 3
+
+  deploy:
+    name: Deploy relay and web app
+    needs: [check, relay, web, mac, ios]
+    if: vars.T3CLONE_LIVE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/source
+        with:
+          sha: ${{ needs.check.outputs.sha }}
+          version: ${{ needs.check.outputs.version }}
+          install: --filter=t3code-relay... --filter=@t3tools/scripts...
+      - name: Deploy relay
+        working-directory: src
+        env:
+          ALCHEMY_TELEMETRY_DISABLED: "1"
+          T3CODE_RELAY_CLIENT_CONFIG_ENV: ${{ runner.temp }}/relay-client.env
+          RELAY_API_ZONE_NAME: ${{ vars.T3CLONE_ZONE }}
+          RELAY_TUNNEL_ZONE_NAME: ${{ vars.T3CLONE_ZONE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PLANETSCALE_ORGANIZATION: ${{ vars.PLANETSCALE_ORGANIZATION }}
+          PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID }}
+          PLANETSCALE_API_TOKEN: ${{ secrets.PLANETSCALE_API_TOKEN }}
+          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+          CLERK_JWT_AUDIENCE: t3-code-relay
+          APNS_ENVIRONMENT: production
+          APNS_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APNS_KEY_ID: ${{ secrets.APNS_KEY_ID }}
+          APNS_PRIVATE_KEY: ${{ secrets.APNS_PRIVATE_KEY }}
+        run: |
+          APNS_BUNDLE_ID="$(jq -r .appId ../config.json)"
+          export APNS_BUNDLE_ID
+          vp run --filter t3code-relay deploy --stage prod --yes --no-input
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: web
+      - name: Deploy web app
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          jq -n --arg host "app.$T3CLONE_ZONE" '{name: "t3clone-web", compatibility_date: "2026-05-22",
+            assets: {directory: "./web", not_found_handling: "single-page-application"},
+            routes: [{pattern: $host, custom_domain: true}]}' > wrangler.json
+          npx --yes wrangler@4.177.0 deploy --config wrangler.json
+
+  testflight:
+    name: Upload to TestFlight
+    needs: [check, deploy]
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios
+      - name: Sign and upload
+        env:
+          ASC_KEY: ${{ secrets.APPLE_API_KEY }}
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          tar -xzf t3clone.xcarchive.tgz
+          (umask 077 && printf '%s\n' "$ASC_KEY" > "$RUNNER_TEMP/asc.p8")
+          options="$RUNNER_TEMP/export.plist"
+          plutil -create xml1 "$options"
+          plutil -insert destination -string upload "$options"
+          plutil -insert method -string app-store-connect "$options"
+          plutil -insert signingStyle -string automatic "$options"
+          plutil -insert teamID -string "$T3CLONE_APPLE_TEAM_ID" "$options"
+          plutil -insert testFlightInternalTestingOnly -bool true "$options"
+          plutil -insert manageAppVersionAndBuildNumber -bool false "$options"
+          xcodebuild -exportArchive -archivePath t3clone.xcarchive -exportPath export \
+            -exportOptionsPlist "$options" -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
+
+  publish:
+    name: Publish Mac app
+    needs: [check, testflight]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac
+          path: mac
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "t3clone $TAG" \
+              --notes "Unofficial personal build of [T3 Code $TAG](https://github.com/pingdotgg/t3code/releases/tag/$TAG). Not affiliated with T3 Tools, Inc."
+            gh release upload "$TAG" mac/*
+            gh release edit "$TAG" --draft=false --latest
+          fi
+          # Commits also keep GitHub from pausing the schedule, which it does after 60 quiet days.
+          echo "$TAG $(date -u +%F)" > LAST_RELEASE
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add LAST_RELEASE
+          git commit -m "Release $TAG"
+          git pull --rebase
+          git push
+
+  report:
+    name: Report a failure
+    needs: [check, relay, web, bundle, mac, ios, deploy, testflight, publish]
+    if: failure() && vars.T3CLONE_LIVE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag || 'the next release' }}
+          RESULTS: ${{ toJSON(needs) }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          failed="$(jq -r 'to_entries[] | select(.value.result == "failure") | "- " + .key' <<<"$RESULTS")"
+          gh issue create -R "$GITHUB_REPOSITORY" --assignee "$GITHUB_REPOSITORY_OWNER" \
+            --title "Update to $TAG failed" \
+            --body "$(printf 'Failed steps:\n%s\n\nLog: %s\n\nIf only the build or test steps failed, nothing was deployed. Close this issue to retry.' "$failed" "$RUN")"

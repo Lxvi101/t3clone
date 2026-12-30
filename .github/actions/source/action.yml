@@ -1,0 +1,41 @@
+name: T3 Code source
+description: Checks out a T3 Code release into src/, applies this fork's edits and installs dependencies.
+inputs:
+  sha:
+    required: true
+    description: Upstream commit
+  version:
+    required: true
+    description: Version without the leading v
+  install:
+    required: true
+    description: pnpm filters
+runs:
+  using: composite
+  steps:
+    - name: Fetch and edit
+      shell: bash
+      env:
+        SHA: ${{ inputs.sha }}
+      run: |
+        git init -q src
+        cd src
+        git remote add origin https://github.com/pingdotgg/t3code.git
+        git sparse-checkout set --no-cone '/*' '!/.repos/'
+        git fetch -q --no-tags --depth=1 origin "$SHA"
+        git checkout -q --detach FETCH_HEAD
+        node ../scripts/apply.mjs .
+    - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+      with:
+        node-version-file: src/package.json
+        cache: false
+        run-install: false
+    - name: Install
+      shell: bash
+      working-directory: src
+      env:
+        FILTERS: ${{ inputs.install }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        vp install $FILTERS
+        node scripts/update-release-package-versions.ts "$VERSION"
