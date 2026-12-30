@@ -110,7 +110,7 @@ jobs:
         working-directory: src
         run: |
           vp run --filter @t3tools/web build
-          node scripts/apply-web-brand-assets.ts --channel latest apps/web/dist
+          node scripts/apply-web-brand-assets.ts production apps/web/dist
           cd apps/web/dist
           find . -name '*.map' -type f -delete
           cp .well-known/apple-app-site-association.json .well-known/apple-app-site-association

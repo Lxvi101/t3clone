@@ -1,5 +1,5 @@
-src/
-web/
+/src/
+/web/
 .DS_Store
 *.p8
 *.p12
