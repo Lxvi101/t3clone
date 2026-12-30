@@ -267,8 +267,7 @@ jobs:
       - name: Generate the Xcode project
         working-directory: src/apps/mobile
         run: vp exec expo prebuild --clean --platform ios
-      # Signed ad hoc so entitlements survive. The export step signs it for real with a
-      # certificate Apple keeps, so none has to be stored here.
+      # Signed ad hoc so entitlements survive. The TestFlight job signs it for real.
       - name: Archive
         working-directory: src/apps/mobile/ios
         run: |
@@ -372,7 +371,21 @@ jobs:
           ASC_KEY: ${{ secrets.APPLE_API_KEY }}
           KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          DIST_LINK: ${{ secrets.DIST_LINK }}
+          DIST_KEY_PASSWORD: ${{ secrets.DIST_KEY_PASSWORD }}
         run: |
+          # Without a certificate here, Xcode signs with one Apple keeps. It then misspells a team
+          # name with an umlaut in the signature, and Apple rejects the app as not properly signed.
+          keychain="$RUNNER_TEMP/dist.keychain-db"
+          password="$(openssl rand -hex 20)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          (umask 077 && base64 -d <<<"$DIST_LINK" > "$RUNNER_TEMP/dist.p12")
+          security import "$RUNNER_TEMP/dist.p12" -k "$keychain" -P "$DIST_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
           tar -xzf t3clone.xcarchive.tgz
           (umask 077 && printf '%s\n' "$ASC_KEY" > "$RUNNER_TEMP/asc.p8")
           options="$RUNNER_TEMP/export.plist"

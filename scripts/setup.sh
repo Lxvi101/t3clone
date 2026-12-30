@@ -48,13 +48,15 @@ secret APNS_KEY_ID "Push notification key ID"
 secret_file APNS_PRIVATE_KEY "Push notification key, .p8"
 secret_file CSC_LINK "Developer ID certificate, .p12" base64
 secret CSC_KEY_PASSWORD "Password of that .p12"
+secret_file DIST_LINK "Apple Distribution certificate, .p12" base64
+secret DIST_KEY_PASSWORD "Password of that .p12"
 
 stored="$(gh variable list -R "$repo" --json name --jq '.[].name'; gh secret list -R "$repo" --json name --jq '.[].name')"
 missing=""
 for name in T3CLONE_ZONE CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN RELAY_DB_PASSWORD \
   RELAY_DB_SERVICE_ID RELAY_DB_HYPERDRIVE_ID CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY \
   CLERK_CLI_OAUTH_CLIENT_ID APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY_ID APPLE_API_KEY \
-  APNS_KEY_ID APNS_PRIVATE_KEY CSC_LINK CSC_KEY_PASSWORD; do
+  APNS_KEY_ID APNS_PRIVATE_KEY CSC_LINK CSC_KEY_PASSWORD DIST_LINK DIST_KEY_PASSWORD; do
   grep -qx "$name" <<<"$stored" || missing+=" $name"
 done
 if [ -n "$missing" ]; then echo "Still missing:$missing"; echo "Not live yet. Run this again when you have them."; exit 1; fi
