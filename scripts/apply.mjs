@@ -10,10 +10,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const config = JSON.parse(readFileSync(join(root, "config.json"), "utf8"));
 
-const { name, appId, machineLimit, database, workerRegion } = config;
-if (!/^PS_(5|10|20|40)$/.test(database.size)) {
-  throw new Error(`database.size ${database.size} is not one of the small sizes this fork allows.`);
-}
+const { name, appId, machineLimit, workerRegion } = config;
 
 /** Public settings of this deployment. Placeholders keep test builds possible without them. */
 export function deployment(env = process.env) {
@@ -31,20 +28,27 @@ const q = JSON.stringify;
 
 /** [file, pattern, replacement, expected matches] */
 const edits = [
-  // Relay: smallest single-node database near the user, no Axiom, no AWS key for state.
-  ["infra/relay/src/db.ts", /clusterSize: "PS_\d+"/g, `clusterSize: ${q(database.size)}`, 1],
-  ["infra/relay/src/db.ts", /replicas: \d+/g, "replicas: 0", 1],
-  ["infra/relay/src/db.ts", /region: \{ slug: "[a-z0-9-]+" \}/g, `region: { slug: ${q(database.region)} }`, 1],
-  ["infra/relay/src/db.ts", /originConnectionLimit: [^\n]+/g, `originConnectionLimit: ${database.connections},`, 1],
+  // Relay: your own Postgres instead of PlanetScale, no Axiom, no AWS key for state, no email.
+  ["infra/relay/src/worker.ts", /RelayDb\.PlanetscaleDatabase/g, "SelfHosted.PlanetscaleDatabase", 1],
+  ["infra/relay/src/worker.ts", /RelayDb\.RelayHyperdrive/g, "SelfHosted.RelayHyperdrive", 1],
+  ["infra/relay/alchemy.run.ts", /RelayDb\.PlanetscaleDatabase/g, "SelfHosted.PlanetscaleDatabase", 1],
+  ["infra/relay/alchemy.run.ts", /RelayDb\.RelayHyperdrive/g, "SelfHosted.RelayHyperdrive", 1],
+  ["infra/relay/alchemy.run.ts", /import \* as RelayDb from "\.\/src\/db\.ts";\n/g, "", 1],
+  ["infra/relay/alchemy.run.ts", /import \* as Planetscale from "@alchemy\.run\/planetscale";\n/g, "", 1],
+  ["infra/relay/alchemy.run.ts", / *Planetscale\.providers\(\),\n/g, "", 1],
+  // The only email is signed T3 Tools and tells people their account was deleted. It also needs a paid Cloudflare plan.
+  ["infra/relay/src/worker.ts", /\n    if \(stage === MANAGED_ENDPOINT_ZONE_OWNER_STAGE\) \{\n      yield\* Cloudflare\.Email\.SendingSubdomain\([\s\S]*?\n    \}\n    const accountEmail = yield\* Cloudflare\.Email\.Send\([\s\S]*?\n    \);\n/g, "\n", 1],
+  ["infra/relay/src/worker.ts", /send: \(message\) =>\s*accountEmail\s*\.send\(message\)\s*\.pipe\(Effect\.provideService\(Alchemy\.RuntimeContext, alchemyRuntimeContext\)\),/g, "send: () => Effect.void,", 1],
+  ["infra/relay/src/worker.ts", / *Layer\.provideMerge\(Cloudflare\.Email\.SendBinding\),\n/g, "", 1],
   ["infra/relay/src/worker.ts", /placement: \{ region: "[^"]+" \}/g, `placement: { region: ${q(workerRegion)} }`, 1],
-  ["infra/relay/src/worker.ts", /import \{ RelayObservability \} from "\.\/observability\.ts";/g, 'import { RelayObservability } from "./selfHosted.ts";', 1],
+  ["infra/relay/src/worker.ts", /import \{ RelayObservability \} from "\.\/observability\.ts";/g, 'import * as SelfHosted from "./selfHosted.ts";\nimport { RelayObservability } from "./selfHosted.ts";', 1],
   ["infra/relay/src/worker.ts", /import \* as Axiom from "@alchemy\.run\/axiom";\n/g, "", 1],
   ["infra/relay/src/worker.ts", /\n *Layer\.provideMerge\(\n *Layer\.unwrap\(\n *Effect\.map\(RelayObservability, [\s\S]*?Axiom\.Telemetry\(\{[\s\S]*?\}\),\n *\),\n *\),\n *\),/g, "", 1],
   ["infra/relay/alchemy.run.ts", /import \* as Axiom from "@alchemy\.run\/axiom";\n/g, "", 1],
   ["infra/relay/alchemy.run.ts", / *Axiom\.providers\(\),\n/g, "", 1],
   ["infra/relay/alchemy.run.ts", /import \{ AnnotateDeploy \} from "\.\/src\/deployAnnotation\.ts";\n/g, "", 1],
   ["infra/relay/alchemy.run.ts", / *yield\* AnnotateDeploy\(\{[\s\S]*?\}\);\n/g, "", 1],
-  ["infra/relay/alchemy.run.ts", /import \{ MobileSourceMapsUploadCredentials, RelayObservability \} from "\.\/src\/observability\.ts";/g, 'import { MobileSourceMapsUploadCredentials } from "./src/observability.ts";\nimport { RelayObservability } from "./src/selfHosted.ts";', 1],
+  ["infra/relay/alchemy.run.ts", /import \{ MobileSourceMapsUploadCredentials, RelayObservability \} from "\.\/src\/observability\.ts";/g, 'import { MobileSourceMapsUploadCredentials } from "./src/observability.ts";\nimport * as SelfHosted from "./src/selfHosted.ts";\nimport { RelayObservability } from "./src/selfHosted.ts";', 1],
   ["infra/relay/alchemy.run.ts", /import \* as AWS from "@alchemy\.run\/aws";\n/g, "", 1],
   // Its "disable" option still needs an AWS account, so the layer goes completely.
   ["infra/relay/alchemy.run.ts", /state: Cloudflare\.state\(\)\.pipe\(\s*Layer\.provide\(AWS\.stateEncryption\([^)]*\)\),\s*\),/g, "state: Cloudflare.state(),", 1],
@@ -96,11 +100,9 @@ export function editFiles(read, list = edits) {
     throw new Error(`Upstream changed code this fork edits:\n- ${[...new Set(failures)].join("\n- ")}`);
   }
 
-  // A database size this fork did not choose would cost real money.
-  const db = files.get("infra/relay/src/db.ts") ?? "";
-  const sizes = [...db.matchAll(/["'`](PS_\d+|M\d+_[^"'`]+)["'`]/g)].map((match) => match[1]);
-  if (sizes.length !== 1 || sizes[0] !== database.size) {
-    throw new Error(`Refusing database sizes ${sizes.join(", ")}: expected only ${database.size}.`);
+  // Upstream's database is a large PlanetScale cluster. Without its provider, nothing can create one.
+  if (/@alchemy\.run\/planetscale|RelayDb\./.test(files.get("infra/relay/alchemy.run.ts") ?? "RelayDb.")) {
+    throw new Error("Refusing a relay stack that can create a PlanetScale database.");
   }
   return files;
 }

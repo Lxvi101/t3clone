@@ -2,6 +2,5 @@
   "name": "t3clone",
   "appId": "com.lxvi101.t3clone",
   "machineLimit": 100,
-  "database": { "size": "PS_5", "region": "eu-central", "connections": 15 },
   "workerRegion": "aws:eu-central-1"
 }

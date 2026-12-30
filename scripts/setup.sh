@@ -28,10 +28,15 @@ secret_file() { # name, question, optional "base64"
 
 variable T3CLONE_ZONE "Domain on Cloudflare, such as example.com"
 variable CLOUDFLARE_ACCOUNT_ID "Cloudflare account ID"
-secret CLOUDFLARE_API_TOKEN "Cloudflare API token"
-variable PLANETSCALE_ORGANIZATION "PlanetScale organization"
-secret PLANETSCALE_API_TOKEN_ID "PlanetScale service token ID"
-secret PLANETSCALE_API_TOKEN "PlanetScale service token"
+read -rsp "Cloudflare API token: " CLOUDFLARE_API_TOKEN; echo
+if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+  printf '%s' "$CLOUDFLARE_API_TOKEN" | gh secret set CLOUDFLARE_API_TOKEN -R "$repo"
+  read -rp "Server for the database, as you would type it after ssh. Return skips: " host
+  if [ -n "$host" ]; then
+    CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" node scripts/database.mjs "$host" \
+      "$(gh variable get T3CLONE_ZONE -R "$repo")" "$(gh variable get CLOUDFLARE_ACCOUNT_ID -R "$repo")"
+  fi
+fi
 variable CLERK_PUBLISHABLE_KEY "Clerk publishable key"
 secret CLERK_SECRET_KEY "Clerk secret key"
 variable CLERK_CLI_OAUTH_CLIENT_ID "Clerk OAuth application client ID"
@@ -46,15 +51,15 @@ secret CSC_KEY_PASSWORD "Password of that .p12"
 
 stored="$(gh variable list -R "$repo" --json name --jq '.[].name'; gh secret list -R "$repo" --json name --jq '.[].name')"
 missing=""
-for name in T3CLONE_ZONE CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN PLANETSCALE_ORGANIZATION \
-  PLANETSCALE_API_TOKEN_ID PLANETSCALE_API_TOKEN CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY \
+for name in T3CLONE_ZONE CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN RELAY_DB_PASSWORD \
+  RELAY_DB_ACCESS_ID RELAY_DB_ACCESS_SECRET CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY \
   CLERK_CLI_OAUTH_CLIENT_ID APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY_ID APPLE_API_KEY \
   APNS_KEY_ID APNS_PRIVATE_KEY CSC_LINK CSC_KEY_PASSWORD; do
   grep -qx "$name" <<<"$stored" || missing+=" $name"
 done
 if [ -n "$missing" ]; then echo "Still missing:$missing"; echo "Not live yet. Run this again when you have them."; exit 1; fi
 
-read -rp "Everything is stored. Go live now? This creates the PlanetScale database, about \$5 a month. [y/N] " answer
+read -rp "Everything is stored. Go live now? [y/N] " answer
 if [ "$answer" != y ]; then exit 0; fi
 gh variable set T3CLONE_LIVE -R "$repo" --body true
 gh workflow run release.yml -R "$repo"

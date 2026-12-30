@@ -6,7 +6,8 @@ This repository holds only the differences. For each stable T3 Code release, Git
 
 | Part | Where it runs | How it updates |
 |---|---|---|
-| Relay | `relay.<domain>` on Cloudflare, database on PlanetScale | Deployed by the workflow |
+| Relay | `relay.<domain>` on Cloudflare | Deployed by the workflow |
+| Relay database | Postgres on your own server, `~/t3clone-db` | Migrated by the workflow |
 | Web app and machine sign-in | `app.<domain>` on Cloudflare | Deployed by the workflow |
 | iPhone and iPad app | TestFlight, internal testers only | TestFlight, with Automatic Updates on |
 | Mac app | This repository's releases | Its own updater |
@@ -14,9 +15,9 @@ This repository holds only the differences. For each stable T3 Code release, Git
 
 ## What differs from T3 Code
 
-- `config.json`: app name, app ID, machine limit (100 instead of 3), database size and region.
-- `scripts/apply.mjs`: the edits. Each must match upstream's code an exact number of times, or the build stops. It also refuses any database size other than the one in `config.json`, because upstream's own setting is a large cluster.
-- `overlay/`: files copied over the original, which are the icons and a relay module that replaces Axiom.
+- `config.json`: app name, app ID, machine limit (100 instead of 3) and the region the relay runs in, which should be near the database.
+- `scripts/apply.mjs`: the edits. Each must match upstream's code an exact number of times, or the build stops. It also refuses to build a relay that could create upstream's PlanetScale database, which is a large cluster.
+- `overlay/`: files copied over the original, which are the icons, a relay module that replaces PlanetScale and Axiom, and the script that migrates the database.
 
 The relay's stored secrets are not encrypted with an AWS key, as upstream's are. Anyone with access to the Cloudflare account can read them.
 
@@ -24,8 +25,8 @@ The relay's stored secrets are not encrypted with an AWS key, as upstream's are.
 
 Have a domain whose DNS is on Cloudflare, then create these. `scripts/setup.sh` asks for each value.
 
-1. **Cloudflare**: Workers Paid plan, R2 turned on, and an account API token that can edit Workers Scripts, Workers Routes, Queues, Hyperdrive, R2, Cloudflare Tunnel, DNS, Zone, Email Sending, Secrets Store and Account API Tokens.
-2. **PlanetScale**: an organization with billing and a service token that can create and change databases.
+1. **Cloudflare**: R2 and Zero Trust turned on, and an account API token that can edit Workers Scripts, Workers Routes, Queues, Hyperdrive, R2, Cloudflare Tunnel, Access Apps and Policies, Access Service Tokens, DNS, Zone, Secrets Store and Account API Tokens. Start on the free Workers plan. It allows 10 ms of processing per request, and the relay needs more than that after a quiet spell. If sign-ins or connections fail with error 1102, switch to Workers Paid.
+2. **A server** with Docker that you can reach over SSH. The setup starts Postgres there and connects it through a private Cloudflare Tunnel. It opens no ports.
 3. **Clerk**: a production application on the domain.
    - Restrict sign-ups to your own addresses. Anyone who can sign up can use the relay.
    - JWT template `t3-relay` with the claims `{ "aud": "t3-code-relay" }`.
@@ -44,6 +45,12 @@ To add a Linux machine that already has `t3`:
 ```sh
 ./scripts/host.sh <domain> <Clerk publishable key> <Clerk OAuth client ID> <your email>
 ```
+
+## The database
+
+It holds who owns which machine, device registrations and push state. Threads never go there. If the server is down, already connected devices keep working for up to a day, but new sign-ins and links fail.
+
+The server keeps one backup per weekday in `~/t3clone-db/backups`. Copy them elsewhere if losing the server matters: without them, every machine has to be linked again.
 
 ## When an update fails
 

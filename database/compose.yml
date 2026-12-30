@@ -1,0 +1,51 @@
+# Relay database. No ports are published: only the tunnel reaches it.
+name: t3clone-db
+services:
+  postgres:
+    image: postgres:17.12
+    restart: unless-stopped
+    # Hyperdrive insists on TLS. This stock certificate only satisfies it: the tunnel encrypts.
+    command: -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_DB: relay
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - data:/var/lib/postgresql/data
+    mem_limit: 512m
+    healthcheck:
+      test: pg_isready -U relay
+      interval: 10s
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # A dump every day in ./backups, one file per weekday, so there are always the last seven.
+  backup:
+    image: postgres:17.12
+    restart: unless-stopped
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+    entrypoint: bash -c
+    command:
+      - |
+        while true; do
+          file=/backups/relay-$$(date -u +%a).dump
+          pg_dump -h postgres -U relay -Fc relay > $$file.part && mv $$file.part $$file
+          sleep 86400
+        done
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  data:
