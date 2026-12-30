@@ -45,7 +45,9 @@ const edits = [
   ["infra/relay/alchemy.run.ts", /import \{ AnnotateDeploy \} from "\.\/src\/deployAnnotation\.ts";\n/g, "", 1],
   ["infra/relay/alchemy.run.ts", / *yield\* AnnotateDeploy\(\{[\s\S]*?\}\);\n/g, "", 1],
   ["infra/relay/alchemy.run.ts", /import \{ MobileSourceMapsUploadCredentials, RelayObservability \} from "\.\/src\/observability\.ts";/g, 'import { MobileSourceMapsUploadCredentials } from "./src/observability.ts";\nimport { RelayObservability } from "./src/selfHosted.ts";', 1],
-  ["infra/relay/alchemy.run.ts", /AWS\.stateEncryption\(\{ kmsKeyId: [^}]+\}\)/g, "AWS.stateEncryption({ disable: true })", 1],
+  ["infra/relay/alchemy.run.ts", /import \* as AWS from "@alchemy\.run\/aws";\n/g, "", 1],
+  // Its "disable" option still needs an AWS account, so the layer goes completely.
+  ["infra/relay/alchemy.run.ts", /state: Cloudflare\.state\(\)\.pipe\(\s*Layer\.provide\(AWS\.stateEncryption\([^)]*\)\),\s*\),/g, "state: Cloudflare.state(),", 1],
 
   // Machines per account. The clients show the same constant.
   ["packages/contracts/src/relay.ts", /DEFAULT_MANAGED_TUNNEL_LIMIT = \d+;/g, `DEFAULT_MANAGED_TUNNEL_LIMIT = ${machineLimit};`, 1],
