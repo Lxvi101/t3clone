@@ -48,7 +48,7 @@ To add a Linux machine that already has `t3`:
 
 ## The database
 
-It holds who owns which machine, device registrations and push state. Threads never go there. If the server is down, already connected devices keep working for up to a day, but new sign-ins and links fail.
+It holds who owns which machine, device registrations and push state. Threads never go there. If the server is down, devices connected through T3 Connect drop off within about an hour and cannot come back until it is up. Machines paired directly over Tailscale or the local network keep working, so keep one such route.
 
 The server keeps one backup per weekday in `~/t3clone-db/backups`. Copy them elsewhere if losing the server matters: without them, every machine has to be linked again.
 
