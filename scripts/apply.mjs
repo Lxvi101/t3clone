@@ -67,6 +67,9 @@ const edits = [
 
   // Desktop app. Its own profile folder, so it never shares a browser profile with T3 Code.
   ["scripts/build-desktop-artifact.ts", /DESKTOP_APP_ID = "com\.t3tools\.t3code"/g, `DESKTOP_APP_ID = ${q(appId)}`, 1],
+  // Names the Windows install folder and the update cache. Upstream's would overwrite T3 Code.
+  ["scripts/build-desktop-artifact.ts", /name: "t3code",(\n\s*version: appVersion,)/g, `name: ${q(name)},$1`, 1],
+  ["scripts/build-desktop-artifact.ts", /author: "T3 Tools"/g, `author: ${q(name)}`, 1],
   // Passkeys need a provisioning profile. Without one, sign the app normally.
   ["scripts/build-desktop-artifact.ts", /(const configuredMacPasskeySigning =\n\s*options\.platform === "mac" && options\.signed)\n/g, "$1 && process.env.T3CODE_MACOS_PROVISIONING_PROFILE\n", 1],
   ["apps/desktop/src/app/DesktopEnvironment.ts", /: "com\.t3tools\.t3code",/g, `: ${q(appId)},`, 1],

@@ -10,8 +10,8 @@ This repository holds only the differences. For each stable T3 Code release, Git
 | Relay database | Postgres on your own server, run by Dokploy | Migrated by the workflow |
 | Web app and machine sign-in | `app.<domain>` on Cloudflare | Deployed by the workflow |
 | iPhone and iPad app | TestFlight, internal testers only | TestFlight, with Automatic Updates on |
-| Mac app | This repository's releases | Its own updater |
-| Linux machines | The official `t3` CLI, pointed at this relay | `t3 update` |
+| Mac and Windows apps | This repository's releases | Their own updater |
+| Linux machines | The official `t3` CLI, pointed at this relay | `t3 update`, or from the app |
 
 ## What differs from T3 Code
 
@@ -40,10 +40,16 @@ Then run:
 ./scripts/setup.sh
 ```
 
-To add a Linux machine that already has `t3`:
+To be told about each release and each failure, store a push address as the secret `DING_URL`. Any address that takes a JSON `title` and `message` works.
+
+## Add a machine
+
+On a Mac or Windows PC, install the app from this repository's releases and sign in. The Windows app is not signed, so Windows warns when you first install it: choose More info, then Run anyway.
+
+On Linux, run this, then approve the machine in the app if the code matches:
 
 ```sh
-./scripts/host.sh <domain> <Clerk publishable key> <Clerk OAuth client ID> <your email>
+curl -fsSL https://app.<domain>/setup.sh | sh -s <your email>
 ```
 
 ## The database
