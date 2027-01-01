@@ -25,6 +25,8 @@ runs:
         git fetch -q --no-tags --depth=1 origin "$SHA"
         git checkout -q --detach FETCH_HEAD
         node ../scripts/apply.mjs .
+        # On npm, "fleet" is someone else's package. The app must never tell anyone to run it.
+        if git grep -nE "(npx|bunx|dlx|npm (install|i)( -g| --global)?) (-y )?fleet\b" -- apps packages ':!*.test.*'; then exit 1; fi
     - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
       with:
         node-version-file: src/package.json

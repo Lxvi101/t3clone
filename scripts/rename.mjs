@@ -32,6 +32,10 @@ const commandCode =
 
 export function renameRules({ name, command, appId, webHost, repository }) {
   const everywhere = [
+    // First of all: on npm, this command's name belongs to someone else's package, so never suggest npx.
+    [/npx t3@latest/g, `curl -fsSL https://${webHost}/install.sh | sh`],
+    [/sudo npx t3(?= )/g, `sudo $(command -v ${command})`],
+    [/\b(?:npx|bunx) t3(?:@\$\{[^}]*\})?(?![\w@-])/g, command],
     // Text. The GitHub app keeps its name, because it is upstream's.
     [/T3 Code(?! for GitHub)/g, name],
     [/T3 Connect/g, `${name} Connect`],
@@ -52,7 +56,6 @@ export function renameRules({ name, command, appId, webHost, repository }) {
     [/(TAILSCALE_SERVE_PORT = |tailscaleServePort: |\(\) => )443\b/g, "$18443"],
     // Addresses.
     [/\bapp\.t3\.codes/g, webHost],
-    [/npx t3@latest/g, `curl -fsSL https://${webHost}/install.sh | sh`],
     [/https:\/\/t3\.codes\/install\./g, `https://${webHost}/install.`],
     [/https:\/\/t3\.codes\/download/g, `https://github.com/${repository}/releases/latest`],
     [/github\.com\/pingdotgg\/t3code\/releases/g, `github.com/${repository}/releases`],
