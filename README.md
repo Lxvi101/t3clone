@@ -17,8 +17,8 @@ This repository holds only the differences. For each stable T3 Code release, Git
 
 - `config.json`: app name, command, port, app ID, machine limit (100 instead of 3) and the region the relay runs in, which should be near the database.
 - `scripts/apply.mjs`: the edits. Each must match upstream's code an exact number of times, or the build stops. It also refuses to build a relay that could create upstream's PlanetScale database, which is a large cluster.
-- `scripts/rename.mjs`: renames T3 Code everywhere else, so both can run on one machine without sharing anything. Fleet has its own command (`fleet`), data folder (`~/.fleet`), settings (`FLEET_…`), service (`fleet.service`), links (`fleet://`) and port (3783). The cloud resources, the bundle ID and this repository still use the old name, `t3clone`.
-- `overlay/`: files copied over the original, which are the icons, a relay module that replaces PlanetScale and Axiom, and the script that migrates the database.
+- `scripts/rename.mjs`: renames T3 Code everywhere else, so both can run on one machine without sharing anything. Fleet has its own command (`fleet`), data folder (`~/.fleet`), settings (`FLEET_…`), service (`fleet.service`), links (`fleet://`) and port (3783). The cloud resources and the bundle ID still use the old name, `t3clone`.
+- `overlay/`: files copied over the original, which are the icons (drawn by `scripts/icons.mjs` from the shape in `scripts/mark.mjs`), a relay module that replaces PlanetScale and Axiom, and the script that migrates the database.
 
 The relay's stored secrets are not encrypted with an AWS key, as upstream's are. Anyone with access to the Cloudflare account can read them.
 
@@ -75,3 +75,5 @@ node scripts/check.mjs <path to a t3code clone> v0.1.19
 Fix the edit in `scripts/apply.mjs`, push, and close the issue. The next scheduled run retries.
 
 To test a change without shipping it, push it to another branch and run the Release workflow there. Only `main` deploys.
+
+To ship a change of your own before the next T3 Code release, run the Release workflow on `main` with `replace` on. Installed Mac and Windows apps don't notice, because the version stays the same, so install those again by hand.

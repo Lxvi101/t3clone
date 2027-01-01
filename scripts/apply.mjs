@@ -83,6 +83,21 @@ const edits = [
   ["apps/mobile/src/components/T3Wordmark.tsx", /94\.3941 \/ 56\.96/g, "1", 1],
   ["apps/mobile/src/components/CompactBrandTitle.tsx", /WORDMARK_SUFFIX = "Code"/g, `WORDMARK_SUFFIX = ${q(name)}`, 1],
 
+  // The loading screen. Upstream shows the iPhone's home screen picture, which has square corners.
+  ["apps/web/index.html", /(id="boot-shell-logo" src=")\/apple-touch-icon\.png"/g, '$1/icon-192x192.png"', 1],
+
+  // Linking a machine asks before it installs the relay client. The sign-in token from before
+  // that question can run out while it waits for an answer, so get a new one afterwards.
+  ["packages/client-runtime/src/cloudLink.ts", /(    readonly clerkToken: string;\n)(    readonly mode\?: CloudLinkMode;\n)/g, "$1    readonly readClerkToken?: () => Promise<string | null>;\n$2", 1],
+  ["packages/client-runtime/src/cloudLink.ts", /(    yield\* host\.prepareTunnel\(input\.target\.environmentId\);\n  \}\n)/g, `$1  const readClerkToken = input.readClerkToken;
+  const freshToken = readClerkToken
+    ? yield* Effect.tryPromise(() => readClerkToken()).pipe(Effect.orElseSucceed(() => null))
+    : null;
+  const clerkToken = freshToken ?? input.clerkToken;
+`, 1],
+  ["packages/client-runtime/src/cloudLink.ts", /clerkToken: input\.clerkToken,(\n      payload: \{\n        (?:notificationsEnabled|proof))/g, "clerkToken,$1", 2],
+  ["packages/client-runtime/src/cloudLink.ts", /(        clerkToken: token\.value,\n)(        mode: )/g, "$1        readClerkToken: client.readClerkToken,\n$2", 1],
+
   // Agents may show a tool under its server's title, which the rename changes.
   ["packages/shared/src/t3McpToolPresentation.ts", /\)\?t3\[-_ \]\?code\(\?:__/g, `)?(?:t3[-_ ]?code|${command})(?:__`, 1],
 

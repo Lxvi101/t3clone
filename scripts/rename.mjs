@@ -4,27 +4,15 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { markPaths } from "./mark.mjs";
 
 /** Only what is built. Package names stay, since the lockfile refers to them. */
 const included = /^(apps|packages|scripts|infra|native|skills|vite\.config\.ts$)/;
 const excluded =
   /^(apps\/(docs|marketing|mobile-nitro)|scripts\/scenarios)\/|(^|\/)(package\.json|CHANGELOG\.md)$|\.(png|ico|icns|jpe?g|webp|gif|woff2?|ttf|otf|mp[34]|wav|wasm|zip|t?gz|snap)$/;
 
-/** Two stacked tiles, as in the app icon, drawn where upstream's logo sits: the middle of its 94.4 x 57 box. */
-const logo = (() => {
-  const scale = 56.96 / 72.5;
-  const round = (value) => +value.toFixed(3);
-  const at = (value, origin) => round(origin + (value - 25.5) * scale);
-  const tile = (from, to, radius, hole = false) => {
-    const [left, right, top, bottom] = [at(from, 34.248), at(to, 34.248), at(from, 37), at(to, 37)];
-    const r = round(radius * scale);
-    const arc = (dx, dy) => `a${r} ${r} 0 0 ${hole ? 0 : 1} ${dx} ${dy}`;
-    return hole
-      ? `M${round(left + r)} ${top}${arc(-r, r)}V${round(bottom - r)}${arc(r, r)}H${round(right - r)}${arc(r, -r)}V${round(top + r)}${arc(-r, -r)}Z`
-      : `M${round(left + r)} ${top}H${round(right - r)}${arc(r, r)}V${round(bottom - r)}${arc(-r, r)}H${round(left + r)}${arc(-r, -r)}V${round(top + r)}${arc(r, -r)}Z`;
-  };
-  return tile(25.5, 84.5, 17.5) + tile(34.5, 75.5, 8.5, true) + tile(48, 98, 13);
-})();
+/** Drawn where upstream's logo sits: the middle of its 94.4 x 57 box. */
+const logo = markPaths(62.728, 65.48, 56.96).join("");
 
 /** The code behind the command itself. Elsewhere, a bare `t3` is often something else, such as a branch prefix. */
 const commandCode =
@@ -40,7 +28,7 @@ export function renameRules({ name, command, appId, webHost, repository }) {
     [/T3 Code(?! for GitHub)/g, name],
     [/T3 Connect/g, `${name} Connect`],
     [/T3-Code-/g, `${name}-`],
-    [/M33\.4509 93V47\.56[^"]*Z(?=")/g, logo],
+    [/M33\.4509 93V47\.56[^"\\]*Z(?=\\*")/g, logo],
     // Settings and data.
     [/T3CODE_/g, `${command.toUpperCase()}_`],
     [/(?<![\w.])\.t3(?![\w-]|\\?\.\w)/g, `.${command}`],

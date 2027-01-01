@@ -13,6 +13,10 @@ on:
         description: T3 Code release, such as v0.1.18. Empty means the newest stable one.
         type: string
         default: ""
+      replace:
+        description: Replace the files of a release that is already out. Installed Mac and Windows apps of that version don't notice, so install those again by hand.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -560,8 +564,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
+          REPLACE: ${{ inputs.replace }}
         run: |
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; then
+          if [ "$REPLACE" != true ] && [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; then
             # Already out. Installed apps know its files by checksum, so only add missing ones.
             have="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
             for file in desktop/*; do
