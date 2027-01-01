@@ -2,7 +2,8 @@ name: Release
 
 # Follows T3 Code's stable releases. Everything is built and tested first. Only if all of
 # it passes do the relay, web app, iPhone app and desktop apps go out, in that order.
-# Until the repository variable T3CLONE_LIVE is "true", runs only build and test.
+# Runs on other branches, or without the repository variable T3CLONE_LIVE set to "true",
+# only build and test.
 on:
   schedule:
     - cron: "23 */2 * * *"
@@ -17,16 +18,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ vars.T3CLONE_LIVE == 'true' && 'live' || github.run_id }}
+  group: release-${{ vars.T3CLONE_LIVE == 'true' && github.ref_name == 'main' && 'live' || github.run_id }}
   cancel-in-progress: false
 
 env:
+  LIVE: ${{ vars.T3CLONE_LIVE == 'true' && github.ref_name == 'main' }}
   T3CLONE_ZONE: ${{ vars.T3CLONE_ZONE }}
   T3CLONE_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-  T3CODE_CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY || 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k' }}
-  T3CODE_CLERK_JWT_TEMPLATE: t3-relay
-  T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.CLERK_CLI_OAUTH_CLIENT_ID || 'placeholder' }}
-  T3CODE_RELAY_URL: https://relay.${{ vars.T3CLONE_ZONE || 'example.com' }}
+  FLEET_CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY || 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k' }}
+  FLEET_CLERK_JWT_TEMPLATE: t3-relay
+  FLEET_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.CLERK_CLI_OAUTH_CLIENT_ID || 'placeholder' }}
+  FLEET_RELAY_URL: https://relay.${{ vars.T3CLONE_ZONE || 'example.com' }}
 
 jobs:
   check:
@@ -47,7 +49,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-          LIVE: ${{ vars.T3CLONE_LIVE }}
         run: |
           tag="${TAG:-$(gh api repos/pingdotgg/t3code/releases/latest --jq .tag_name)}"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$tag is not a stable release"; exit 1; }
@@ -131,7 +132,7 @@ jobs:
           find . -name '*.map' -type f -delete
           cp .well-known/apple-app-site-association.json .well-known/apple-app-site-association
           printf '/.well-known/apple-app-site-association\n  Content-Type: application/json\n' > _headers
-          grep -rqF "$T3CODE_RELAY_URL" assets
+          grep -rqF "$FLEET_RELAY_URL" assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web
@@ -147,7 +148,7 @@ jobs:
     timeout-minutes: 30
     env:
       NODE_OPTIONS: --max-old-space-size=8192
-      T3CODE_TELEMETRY_CHANNEL: dev
+      FLEET_TELEMETRY_CHANNEL: dev
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: ./.github/actions/source
@@ -165,6 +166,83 @@ jobs:
             src/apps/server/dist
             src/apps/desktop/dist-electron
           include-hidden-files: true
+          retention-days: 3
+
+  # The `fleet` command: what Linux machines run, and what the apps put on a machine over SSH.
+  cli:
+    name: Package command (${{ matrix.platform }} ${{ matrix.arch }})
+    needs: [check, bundle]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux, arch: x64, runner: ubuntu-24.04 }
+          - { platform: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { platform: mac, arch: arm64, runner: macos-26 }
+    env:
+      FLEET_TELEMETRY_CHANNEL: dev
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/source
+        with:
+          sha: ${{ needs.check.outputs.sha }}
+          version: ${{ needs.check.outputs.version }}
+          install: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: src/apps
+      - name: Package
+        working-directory: src
+        run: |
+          [ "$RUNNER_OS" != Linux ] || command -v patchelf || { sudo apt-get update -q && sudo apt-get install -yq patchelf; }
+          client=apps/server/dist/client
+          if [ -f "$client/vite-manifest.release.json" ]; then
+            mkdir -p "$client/.vite"
+            mv "$client/vite-manifest.release.json" "$client/.vite/manifest.json"
+          fi
+          node scripts/apply-web-brand-assets.ts production "$client"
+          node apps/server/scripts/cli.ts build-exe --verbose
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+          monitor="$RUNNER_TEMP/monitor/$(node -p 'process.platform + "-" + process.arch')"
+          mkdir -p "$monitor"
+          cp native/resource-monitor/target/release/t3-resource-monitor "$monitor/"
+          node scripts/build-cli-archive.ts --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}" \
+            --version "$VERSION" --resource-monitor-dir "$RUNNER_TEMP/monitor" --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$VERSION"
+      - name: Install it like a real machine
+        if: runner.os == 'Linux'
+        working-directory: src
+        run: |
+          mkdir -p "$RUNNER_TEMP/mirror"
+          cp -R release-cli "$RUNNER_TEMP/mirror/v$VERSION"
+          (cd "$RUNNER_TEMP/mirror/v$VERSION" && sha256sum -- * > SHA256SUMS)
+          python3 -m http.server -b 127.0.0.1 -d "$RUNNER_TEMP/mirror" 8099 > /dev/null 2>&1 &
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)" FLEET_RELEASE_BASE_URL=http://127.0.0.1:8099 FLEET_TELEMETRY_ENABLED=false
+          sleep 2
+          FLEET_VERSION="$VERSION" sh scripts/install.sh
+          fleet="$HOME/.local/bin/fleet"
+          "$fleet" --version
+          "$fleet" service install
+          for _ in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:3783/ 2> /dev/null && break; sleep 1; done
+          curl -fsS -o /dev/null http://127.0.0.1:3783/
+          systemctl --user is-active fleet.service
+          "$fleet" service status
+          # Nothing that the official T3 Code uses.
+          for path in "$HOME/.t3" "$HOME/.local/bin/t3" "$HOME/.config/systemd/user/t3code.service"; do
+            if [ -e "$path" ]; then echo "::error::Fleet created $path"; exit 1; fi
+          done
+          "$fleet" service uninstall
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.platform }}-${{ matrix.arch }}
+          path: src/release-cli/*
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 3
 
   mac:
@@ -187,7 +265,6 @@ jobs:
         working-directory: src
         env:
           VERSION: ${{ needs.check.outputs.version }}
-          LIVE: ${{ vars.T3CLONE_LIVE }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           ASC_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -206,12 +283,10 @@ jobs:
           ls -la release
       - name: Check the packaged app
         working-directory: src
-        env:
-          LIVE: ${{ vars.T3CLONE_LIVE }}
         run: |
           mkdir "$RUNNER_TEMP/app"
           ditto -xk release/*.zip "$RUNNER_TEMP/app"
-          app="$RUNNER_TEMP/app/t3clone.app"
+          app="$RUNNER_TEMP/app/Fleet.app"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
           cat "$app/Contents/Resources/app-update.yml"
           grep -q "repo: ${GITHUB_REPOSITORY#*/}" "$app/Contents/Resources/app-update.yml"
@@ -223,7 +298,7 @@ jobs:
       - name: Launch the packaged app
         working-directory: src
         run: |
-          app="$RUNNER_TEMP/app/t3clone.app"
+          app="$RUNNER_TEMP/app/Fleet.app"
           executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/launch" --executable "$app/Contents/MacOS/$executable"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -273,7 +348,7 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
           # Leaves out a startup cache, as upstream's Windows builds do. Its 286 files fail
           # upstream's limit on loose files, which keeps installs and updates fast.
-          T3CODE_DESKTOP_UNTRUSTED_BUNDLE: "true"
+          FLEET_DESKTOP_UNTRUSTED_BUNDLE: "true"
         run: |
           node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64 --build-version "$VERSION" --skip-build --verbose
           ls -la release
@@ -281,7 +356,7 @@ jobs:
         shell: pwsh
         run: |
           Start-Process (Get-Item src/release/*.exe).FullName -ArgumentList /S -Wait
-          $app = "$env:LOCALAPPDATA/Programs/t3clone"
+          $app = "$env:LOCALAPPDATA/Programs/fleet"
           Get-ChildItem $app
           if (Test-Path "$env:LOCALAPPDATA/Programs/t3code") { throw "It would overwrite the official T3 Code." }
           $feed = Get-Content "$app/resources/app-update.yml"
@@ -289,7 +364,7 @@ jobs:
           if ($feed -notcontains "repo: $($env:GITHUB_REPOSITORY.Split('/')[1])") { throw "Wrong update feed." }
       - name: Launch the installed app
         working-directory: src
-        run: node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/launch" --executable "$LOCALAPPDATA/Programs/t3clone/t3clone.exe"
+        run: node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/launch" --executable "$LOCALAPPDATA/Programs/fleet/Fleet.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -336,9 +411,9 @@ jobs:
         run: |
           team="${T3CLONE_APPLE_TEAM_ID:-0000000000}"
           set -o pipefail
-          xcodebuild archive -workspace t3clone.xcworkspace -scheme t3clone \
+          xcodebuild archive -workspace Fleet.xcworkspace -scheme Fleet \
             -configuration Release -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/t3clone.xcarchive" \
+            -archivePath "$RUNNER_TEMP/Fleet.xcarchive" \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- PROVISIONING_PROFILE_SPECIFIER= \
             PROVISIONING_PROFILE_REQUIRED=NO PROVISIONING_PROFILE_SUPPORTED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO \
@@ -347,25 +422,25 @@ jobs:
             > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E "error:|\*\* ARCHIVE" "$RUNNER_TEMP/xcodebuild.log" | head -40; tail -40 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
       - name: Check the archive
         run: |
-          app="$RUNNER_TEMP/t3clone.xcarchive/Products/Applications/t3clone.app"
+          app="$RUNNER_TEMP/Fleet.xcarchive/Products/Applications/Fleet.app"
           for plist in "$app/Info.plist" "$app"/PlugIns/*/Info.plist; do
             /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "$plist" | paste -sd' ' -
           done
           codesign -d --entitlements - "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :EXUpdatesEnabled' "$app/Expo.plist")" = false
-          grep -qF "$T3CODE_RELAY_URL" "$app/EXConstants.bundle/app.config"
-          tar -C "$RUNNER_TEMP" -czf t3clone.xcarchive.tgz t3clone.xcarchive
+          grep -qF "$FLEET_RELAY_URL" "$app/EXConstants.bundle/app.config"
+          tar -C "$RUNNER_TEMP" -czf Fleet.xcarchive.tgz Fleet.xcarchive
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios
-          path: t3clone.xcarchive.tgz
+          path: Fleet.xcarchive.tgz
           compression-level: 0
           retention-days: 3
 
   deploy:
     name: Deploy relay and web app
-    needs: [check, relay, web, mac, windows, ios]
-    if: vars.T3CLONE_LIVE == 'true'
+    needs: [check, relay, web, cli, mac, windows, ios]
+    if: vars.T3CLONE_LIVE == 'true' && github.ref_name == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -387,7 +462,7 @@ jobs:
         working-directory: src
         env:
           ALCHEMY_TELEMETRY_DISABLED: "1"
-          T3CODE_RELAY_CLIENT_CONFIG_ENV: ${{ runner.temp }}/relay-client.env
+          FLEET_RELAY_CLIENT_CONFIG_ENV: ${{ runner.temp }}/relay-client.env
           RELAY_API_ZONE_NAME: ${{ vars.T3CLONE_ZONE }}
           RELAY_TUNNEL_ZONE_NAME: ${{ vars.T3CLONE_ZONE }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -418,9 +493,7 @@ jobs:
           jq -n --arg host "app.$T3CLONE_ZONE" '{name: "t3clone-web", compatibility_date: "2026-05-22",
             assets: {directory: "./web", not_found_handling: "single-page-application"},
             routes: [{pattern: $host, custom_domain: true}]}' > wrangler.json
-          sed -e "s|@APP_URL@|https://app.$T3CLONE_ZONE|g" -e "s|@RELAY_URL@|$T3CODE_RELAY_URL|g" \
-            -e "s|@CLERK_KEY@|$T3CODE_CLERK_PUBLISHABLE_KEY|g" -e "s|@CLERK_CLIENT@|$T3CODE_CLERK_CLI_OAUTH_CLIENT_ID|g" \
-            scripts/setup-machine.sh > web/setup.sh
+          cp src/scripts/install.sh web/install.sh
           npx --yes wrangler@4.177.0 deploy --config wrangler.json
 
   testflight:
@@ -452,7 +525,7 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
 
-          tar -xzf t3clone.xcarchive.tgz
+          tar -xzf Fleet.xcarchive.tgz
           (umask 077 && printf '%s\n' "$ASC_KEY" > "$RUNNER_TEMP/asc.p8")
           options="$RUNNER_TEMP/export.plist"
           plutil -create xml1 "$options"
@@ -462,12 +535,12 @@ jobs:
           plutil -insert teamID -string "$T3CLONE_APPLE_TEAM_ID" "$options"
           plutil -insert testFlightInternalTestingOnly -bool true "$options"
           plutil -insert manageAppVersionAndBuildNumber -bool false "$options"
-          xcodebuild -exportArchive -archivePath t3clone.xcarchive -exportPath export \
+          xcodebuild -exportArchive -archivePath Fleet.xcarchive -exportPath export \
             -exportOptionsPlist "$options" -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/asc.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
 
   publish:
-    name: Publish desktop apps
+    name: Publish apps
     needs: [check, testflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -477,9 +550,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{mac,windows}"
+          pattern: "{mac,windows,cli-*}"
           merge-multiple: true
           path: desktop
+      - name: Write the checksums the command's installer reads
+        working-directory: desktop
+        run: sha256sum t3-*.tar.gz | tee SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -492,7 +568,7 @@ jobs:
               grep -qxF "${file##*/}" <<<"$have" || gh release upload "$TAG" "$file"
             done
           else
-            gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --title "t3clone $TAG" \
+            gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --title "Fleet $TAG" \
               --notes "Unofficial personal build of [T3 Code $TAG](https://github.com/pingdotgg/t3code/releases/tag/$TAG). Not affiliated with T3 Tools, Inc."
             gh release upload "$TAG" desktop/* --clobber
             gh release edit "$TAG" --draft=false --latest
@@ -512,14 +588,14 @@ jobs:
           TAG: ${{ needs.check.outputs.tag }}
         run: |
           [ -n "$DING_URL" ] || exit 0
-          jq -n --arg title "t3clone $TAG is out" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" \
+          jq -n --arg title "Fleet $TAG is out" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" \
             '{title: $title, message: "All tests passed. Your apps update themselves.", open_url: $url}' |
             curl -fsS --retry 3 -H 'content-type: application/json' -d @- "$DING_URL"
 
   report:
     name: Report a failure
-    needs: [check, relay, web, bundle, mac, windows, ios, deploy, testflight, publish]
-    if: failure() && vars.T3CLONE_LIVE == 'true'
+    needs: [check, relay, web, bundle, cli, mac, windows, ios, deploy, testflight, publish]
+    if: failure() && vars.T3CLONE_LIVE == 'true' && github.ref_name == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -544,6 +620,6 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           [ -n "$DING_URL" ] || exit 0
-          jq --arg title "t3clone: update to $TAG failed" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+          jq --arg title "Fleet: update to $TAG failed" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             '{title: $title, open_url: $url, message: ("Failed: " + ([to_entries[] | select(.value.result == "failure") | .key] | join(", ")))}' <<<"$RESULTS" |
             curl -fsS --retry 3 -H 'content-type: application/json' -d @- "$DING_URL"

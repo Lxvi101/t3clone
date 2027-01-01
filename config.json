@@ -1,5 +1,7 @@
 {
-  "name": "t3clone",
+  "name": "Fleet",
+  "command": "fleet",
+  "port": 3783,
   "appId": "com.lxvi101.t3clone",
   "machineLimit": 100,
   "workerRegion": "aws:eu-central-1"

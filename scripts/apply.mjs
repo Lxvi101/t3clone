@@ -1,29 +1,31 @@
-// Turns a clean checkout of a T3 Code release into t3clone: copies overlay/ over it,
-// then applies the edits below. Usage: node scripts/apply.mjs <t3code checkout>
+// Turns a clean checkout of a T3 Code release into this app: applies the edits below,
+// renames everything (rename.mjs) and copies overlay/ over it. Usage: node scripts/apply.mjs <t3code checkout>
 //
 // Every edit must match an exact number of times. If upstream rewrites one of these
 // lines, this fails before anything is built or deployed.
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { renameCheckout } from "./rename.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const config = JSON.parse(readFileSync(join(root, "config.json"), "utf8"));
 
-const { name, appId, machineLimit, workerRegion } = config;
+const { name, command, port, appId, machineLimit, workerRegion } = config;
 
 /** Public settings of this deployment. Placeholders keep test builds possible without them. */
 export function deployment(env = process.env) {
   const zone = env.T3CLONE_ZONE || "example.com";
-  const key = env.T3CODE_CLERK_PUBLISHABLE_KEY || `pk_test_${btoa("clerk.example.com$")}`;
+  const key = env.FLEET_CLERK_PUBLISHABLE_KEY || `pk_test_${btoa("clerk.example.com$")}`;
   return {
     webHost: `app.${zone}`,
     clerkHost: atob(key.replace(/^pk_(test|live)_/, "")).replace(/\$$/, ""),
     teamId: env.T3CLONE_APPLE_TEAM_ID || "0000000000",
+    repository: env.GITHUB_REPOSITORY || "example/example",
   };
 }
 
-const { webHost, clerkHost, teamId } = deployment();
+const { webHost, clerkHost, teamId, repository } = deployment();
 const q = JSON.stringify;
 
 /** [file, pattern, replacement, expected matches] */
@@ -57,32 +59,51 @@ const edits = [
   ["packages/contracts/src/relay.ts", /DEFAULT_MANAGED_TUNNEL_LIMIT = \d+;/g, `DEFAULT_MANAGED_TUNNEL_LIMIT = ${machineLimit};`, 1],
 
   // iPhone and iPad app. TestFlight updates it, so upstream's update server stays off.
-  ["apps/mobile/app.config.ts", /appName: "T3 Code",/g, `appName: ${q(name)},`, 1],
-  ["apps/mobile/app.config.ts", /"com\.t3tools\.t3code"/g, q(appId), 2],
   ["apps/mobile/app.config.ts", /"clerk\.t3\.codes"/g, q(clerkHost), 3],
-  ["apps/mobile/app.config.ts", /HOSTED_APP_HOST = "app\.t3\.codes"/g, `HOSTED_APP_HOST = ${q(webHost)}`, 1],
   ["apps/mobile/app.config.ts", /appleTeamId: "[A-Z0-9]{10}"/g, `appleTeamId: ${q(teamId)}`, 1],
   ["apps/mobile/app.config.ts", /\n    supportsTablet: true,/g, '\n    supportsTablet: true,\n    buildNumber: process.env.T3CLONE_BUILD_NUMBER ?? "1",', 1],
   ["apps/mobile/app.config.ts", /enabled: repoEnv\.T3CODE_MOBILE_UPDATES_ENABLED !== "0"/g, "enabled: false", 1],
 
   // Desktop app. Its own profile folder, so it never shares a browser profile with T3 Code.
-  ["scripts/build-desktop-artifact.ts", /DESKTOP_APP_ID = "com\.t3tools\.t3code"/g, `DESKTOP_APP_ID = ${q(appId)}`, 1],
   // Names the Windows install folder and the update cache. Upstream's would overwrite T3 Code.
-  ["scripts/build-desktop-artifact.ts", /name: "t3code",(\n\s*version: appVersion,)/g, `name: ${q(name)},$1`, 1],
+  ["scripts/build-desktop-artifact.ts", /name: "t3code",(\n\s*version: appVersion,)/g, `name: ${q(command)},$1`, 1],
   ["scripts/build-desktop-artifact.ts", /author: "T3 Tools"/g, `author: ${q(name)}`, 1],
   // Passkeys need a provisioning profile. Without one, sign the app normally.
   ["scripts/build-desktop-artifact.ts", /(const configuredMacPasskeySigning =\n\s*options\.platform === "mac" && options\.signed)\n/g, "$1 && process.env.T3CODE_MACOS_PROVISIONING_PROFILE\n", 1],
-  ["apps/desktop/src/app/DesktopEnvironment.ts", /: "com\.t3tools\.t3code",/g, `: ${q(appId)},`, 1],
-  ["apps/desktop/src/app/DesktopEnvironment.ts", /APP_BASE_NAME = "T3 Code"/g, `APP_BASE_NAME = ${q(name)}`, 1],
-  ["apps/desktop/src/app/DesktopUserData.ts", /current: "t3code-v2"/g, `current: ${q(name)}`, 1],
+  ["apps/desktop/src/app/DesktopUserData.ts", /current: "t3code-v2"/g, `current: ${q(command)}`, 1],
+  ["apps/desktop/src/app/DesktopLegacyLocalStorage.ts", /"t3code"\]/g, "]", 1],
   ["apps/desktop/package.json", /"productName": "[^"]+"/g, `"productName": ${q(name)}`, 1],
 
   // Web app.
-  ["apps/web/src/branding.ts", /\?\? "T3 Code"/g, `?? ${q(name)}`, 1],
-  ["apps/web/index.html", /<title>T3 Code<\/title>/g, `<title>${name}</title>`, 1],
-  ["apps/web/public/manifest.webmanifest", /"(name|short_name)": "T3 Code"/g, `"$1": ${q(name)}`, 2],
   ["apps/web/public/.well-known/apple-app-site-association.json", /"appIDs": \[[^\]]*\]/g, `"appIDs": [${q(`${teamId}.${appId}`)}]`, 1],
-  ["packages/shared/src/connectAuth.ts", /DEFAULT_HOSTED_APP_URL = "https:\/\/app\.t3\.codes"/g, `DEFAULT_HOSTED_APP_URL = "https://${webHost}"`, 1],
+  ["apps/web/src/components/sidebar/SidebarChrome.tsx", /\{"Code"\}/g, `{${q(name)}}`, 1],
+  ["apps/web/src/components/ui/standalone-page.tsx", />Code<\/span>/g, `>${name}</span>`, 1],
+  ["apps/web/src/components/T3Wordmark.tsx", /viewBox="15\.5309 37 94\.3941 56\.96"/g, 'viewBox="34.248 37 56.96 56.96"', 1],
+  ["apps/mobile/src/components/T3Wordmark.tsx", /viewBox="15\.5309 37 94\.3941 56\.96"/g, 'viewBox="34.248 37 56.96 56.96"', 1],
+  ["apps/mobile/src/components/T3Wordmark.tsx", /94\.3941 \/ 56\.96/g, "1", 1],
+  ["apps/mobile/src/components/CompactBrandTitle.tsx", /WORDMARK_SUFFIX = "Code"/g, `WORDMARK_SUFFIX = ${q(name)}`, 1],
+
+  // Agents may show a tool under its server's title, which the rename changes.
+  ["packages/shared/src/t3McpToolPresentation.ts", /\)\?t3\[-_ \]\?code\(\?:__/g, `)?(?:t3[-_ ]?code|${command})(?:__`, 1],
+
+  // Links. Upstream's t3code:// would open whichever app the system picks.
+  ["apps/desktop/src/electron/ElectronProtocol.ts", /_SCHEME = "t3code(-dev)?"/g, `_SCHEME = "${command}$1"`, 2],
+  ["scripts/build-desktop-artifact.ts", /schemes: \["t3code", "t3code-dev"\]/g, `schemes: ["${command}", "${command}-dev"]`, 2],
+  ["apps/mobile/app.config.ts", /scheme: "t3code"/g, `scheme: ${q(command)}`, 1],
+  ["apps/mobile/src/features/agent-awareness/androidNotifications.ts", /\?\? "t3code"/g, `?? ${q(command)}`, 1],
+  ["packages/shared/src/codexAuthHandoff.ts", /"t3code-dev" : "t3code"\}/g, `"${command}-dev" : "${command}"}`, 1],
+  ["packages/shared/src/promptLinks.ts", /scheme = "t3code"/g, `scheme = ${q(command)}`, 1],
+
+  // The command, its background service and where both update from.
+  ["apps/server/src/cloud/bootService.ts", /BOOT_SERVICE_NAME = "t3code"/g, `BOOT_SERVICE_NAME = ${q(command)}`, 1],
+  ["packages/shared/src/cliRelease.ts", /CLI_RELEASE_REPOSITORY = "pingdotgg\/t3code"/g, `CLI_RELEASE_REPOSITORY = ${q(repository)}`, 1],
+  ["apps/web/src/components/desktopUpdate.logic.ts", /DEFAULT_DESKTOP_RELEASE_REPOSITORY = "pingdotgg\/t3code"/g, `DEFAULT_DESKTOP_RELEASE_REPOSITORY = ${q(repository)}`, 1],
+  ["scripts/install.sh", /repo="pingdotgg\/t3code"/g, `repo="${repository}"`, 1],
+  ["scripts/install.sh", /(printf '\\n%s' "\$bold" >&2\n)(?:  printf .*\n)+?(  printf '%s\\n' "\$reset" >&2\n)/g, `$1  printf '  ${name}\\n' >&2\n$2`, 1],
+  // Its own port, so whichever app starts first does not push the other off its usual one.
+  ["apps/server/src/config.ts", /DEFAULT_PORT = 3773;/g, `DEFAULT_PORT = ${port};`, 1],
+  ["apps/desktop/src/app/DesktopApp.ts", /DEFAULT_DESKTOP_BACKEND_PORT = 3773;/g, `DEFAULT_DESKTOP_BACKEND_PORT = ${port};`, 1],
+  ["packages/ssh/src/tunnel.ts", /DEFAULT_REMOTE_PORT = 3773;/g, `DEFAULT_REMOTE_PORT = ${port};`, 1],
 ];
 
 /** Returns the edited text of every file, or throws listing every edit that no longer fits. */
@@ -118,6 +139,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     return existsSync(path) ? readFileSync(path, "utf8") : undefined;
   });
   for (const [file, text] of files) writeFileSync(join(target, file), text);
+  const renamed = renameCheckout(target, { name, command, appId, webHost, repository });
   cpSync(join(root, "overlay"), resolve(target), { recursive: true });
-  console.log(`Applied ${edits.length} edits to ${resolve(target)}`);
+  console.log(`Applied ${edits.length} edits and renamed ${renamed} files in ${resolve(target)}`);
 }
