@@ -296,6 +296,8 @@ jobs:
           grep -q "repo: ${GITHUB_REPOSITORY#*/}" "$app/Contents/Resources/app-update.yml"
           if [ "$LIVE" = true ]; then
             codesign --verify --deep --strict "$app"
+            codesign -d --entitlements - --xml "$app" > "$RUNNER_TEMP/entitlements.plist"
+            for right in device.audio-input device.camera automation.apple-events; do grep -q "com.apple.security.$right" "$RUNNER_TEMP/entitlements.plist"; done
             xcrun stapler validate "$app"
           fi
       # Upstream's own check: the app opens on an old database and loads a thread.

@@ -70,6 +70,8 @@ const edits = [
   ["scripts/build-desktop-artifact.ts", /author: "T3 Tools"/g, `author: ${q(name)}`, 1],
   // Passkeys need a provisioning profile. Without one, sign the app normally.
   ["scripts/build-desktop-artifact.ts", /(const configuredMacPasskeySigning =\n\s*options\.platform === "mac" && options\.signed)\n/g, "$1 && process.env.T3CODE_MACOS_PROVISIONING_PROFILE\n", 1],
+  // Upstream asks for the microphone, camera and control of other apps only together with passkeys.
+  ["scripts/build-desktop-artifact.ts", /(provisioningProfile: macPasskeySigning\.provisioningProfilePath,\n\s*\}\n\s*: )\{\}\)/g, '$1{ entitlements: path.join(repoRoot, "scripts/fleet.entitlements.plist") })', 1],
   ["apps/desktop/src/app/DesktopUserData.ts", /current: "t3code-v2"/g, `current: ${q(command)}`, 1],
   ["apps/desktop/src/app/DesktopLegacyLocalStorage.ts", /"t3code"\]/g, "]", 1],
   ["apps/desktop/package.json", /"productName": "[^"]+"/g, `"productName": ${q(name)}`, 1],
